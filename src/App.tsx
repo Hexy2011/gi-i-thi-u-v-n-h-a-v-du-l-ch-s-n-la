@@ -494,7 +494,7 @@ export default function App() {
                       : 'text-[#5A5246] hover:text-[#1C2E4A]'
                   }`}
                 >
-                  {language === 'vi' ? 'Nữ miền Bắc' : 'Female'}
+                  {language === 'vi' ? 'Giọng nữ' : 'Female'}
                 </button>
                 <span className="text-[#B5822C]" aria-hidden="true">·</span>
                 <button
@@ -507,7 +507,7 @@ export default function App() {
                       : 'text-[#5A5246] hover:text-[#1C2E4A]'
                   }`}
                 >
-                  {language === 'vi' ? 'Nam miền Bắc' : 'Male'}
+                  {language === 'vi' ? 'Giọng nam' : 'Male'}
                 </button>
               </div>
 
