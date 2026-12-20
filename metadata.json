@@ -1,0 +1,6 @@
+{
+  "name": "Di sản Sơn La — Cẩm nang Du lịch & Văn hóa Số",
+  "description": "Trang web tra cứu di tích, danh thắng, 12 dân tộc, nghệ thuật và ẩm thực Sơn La song ngữ Anh - Việt, tích hợp thuyết minh số và liên kết QR từ khối đa diện STEM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
