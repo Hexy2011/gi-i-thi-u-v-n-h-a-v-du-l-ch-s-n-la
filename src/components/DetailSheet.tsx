@@ -386,6 +386,21 @@ export function DetailSheet({
                 )}
 
                 <div className="flex-1 pl-1">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-[11px] font-medium text-[#5A5246]">
+                      {isPlaying || isLoading
+                        ? language === 'vi'
+                          ? 'Đang đọc...'
+                          : 'Reading...'
+                        : isPaused
+                          ? language === 'vi'
+                            ? 'Tạm dừng'
+                            : 'Paused'
+                          : language === 'vi'
+                            ? 'Sẵn sàng'
+                            : 'Ready'}
+                    </span>
+                  </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#D8CDBA]">
                     <div
                       className="h-full rounded-full bg-[#8C2D23] transition-[width] duration-150 ease-linear"
@@ -394,12 +409,6 @@ export function DetailSheet({
                   </div>
                 </div>
               </div>
-
-              {audioError && isCurrentAudio && (
-                <p className="mt-2.5 text-xs font-medium text-[#8C2D23]" role="alert">
-                  {audioError}
-                </p>
-              )}
             </section>
 
             {/* Full Storytelling Narrative Transcript */}

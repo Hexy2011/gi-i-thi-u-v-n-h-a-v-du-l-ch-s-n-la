@@ -5,36 +5,37 @@ export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error'
 export type VoiceOption = 'Kore' | 'Puck';
 
 const RATES = [0.9, 1, 1.2];
-const MAX_CHUNK_LEN = 175;
+// Strictly under 150 chars so Google Translate TTS and mobile Web Speech never truncate or reject
+const MAX_CHUNK_LEN = 145;
 
 /**
- * Splits long storytelling scripts at natural sentence/clause boundaries
- * so both Web Speech API (Chrome cutoff protection) and Google Translate TTS
- * (~200 char query limit) play the entire narration seamlessly.
+ * Splits text strictly into chunks under 150 characters along natural
+ * sentence/clause boundaries (period, exclamation, question mark, semicolon, comma, space).
  */
-function splitIntoChunks(text: string, maxLen = MAX_CHUNK_LEN): string[] {
+export function splitTextIntoShortChunks(text: string, maxLen = MAX_CHUNK_LEN): string[] {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
   if (normalized.length <= maxLen) return [normalized];
 
+  // Step 1: Split by sentence-ending punctuation
   const sentences = normalized.split(/(?<=[.!?…])\s+/);
-  const rawParts: string[] = [];
+  const parts: string[] = [];
 
   for (const sentence of sentences) {
     if (sentence.length <= maxLen) {
-      rawParts.push(sentence);
+      parts.push(sentence);
       continue;
     }
 
-    // Break overly long sentences on natural punctuation
+    // Step 2: Split long sentences by comma / semicolon / colon
     const clauses = sentence.split(/(?<=[,;:])\s+/);
     for (const clause of clauses) {
       if (clause.length <= maxLen) {
-        rawParts.push(clause);
+        parts.push(clause);
         continue;
       }
 
-      // Final fallback: split on word boundaries
+      // Step 3: Split oversized clauses cleanly on word boundaries
       const words = clause.split(' ');
       let current = '';
       for (const word of words) {
@@ -42,73 +43,74 @@ function splitIntoChunks(text: string, maxLen = MAX_CHUNK_LEN): string[] {
         if (candidate.length <= maxLen) {
           current = candidate;
         } else {
-          if (current) rawParts.push(current);
-          current = word;
+          if (current) parts.push(current);
+          // Guard against a single token longer than maxLen
+          current = word.length > maxLen ? word.slice(0, maxLen) : word;
         }
       }
-      if (current) rawParts.push(current);
+      if (current) parts.push(current);
     }
   }
 
-  // Merge adjacent short pieces so playback flows naturally with fewer requests
-  const chunks: string[] = [];
+  // Merge adjacent very short segments while keeping total strictly under maxLen
+  const merged: string[] = [];
   let buffer = '';
-  for (const part of rawParts) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const candidate = buffer ? `${buffer} ${trimmed}` : trimmed;
+  for (const p of parts) {
+    const clean = p.trim();
+    if (!clean) continue;
+    const candidate = buffer ? `${buffer} ${clean}` : clean;
     if (candidate.length <= maxLen) {
       buffer = candidate;
     } else {
-      if (buffer) chunks.push(buffer);
-      buffer = trimmed;
+      if (buffer) merged.push(buffer);
+      buffer = clean;
     }
   }
-  if (buffer) chunks.push(buffer);
+  if (buffer) merged.push(buffer);
 
-  return chunks;
+  return merged;
 }
 
-const FEMALE_HINTS = /female|woman|nu|nữ|linh|mai|lan|ha|huong|ngoc|samantha|victoria|karen|zira|aria|jenny|hoaimy|google tiếng việt/i;
-const MALE_HINTS = /male|man|nam|minh|tuan|hung|dung|david|mark|alex|daniel|guy|namminh|an\b/i;
+const FEMALE_HINTS =
+  /female|woman|nu|nữ|linh|mai|lan|ha|huong|ngoc|samantha|victoria|karen|zira|aria|jenny|hoaimy|google tiếng việt/i;
+const MALE_HINTS =
+  /male|man|nam|minh|tuan|hung|dung|david|mark|alex|daniel|guy|namminh/i;
 
-function pickPreferredVoice(
+function selectBrowserVoice(
   voices: SpeechSynthesisVoice[],
   lang: Language,
   preferred: VoiceOption
 ): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
 
-  const prefix = lang === 'vi' ? 'vi' : 'en';
-  const targetExact = lang === 'vi' ? 'vi-vn' : 'en-us';
-
-  const matchingLang = voices.filter((v) =>
-    v.lang.toLowerCase().replace('_', '-').startsWith(prefix)
-  );
-  if (!matchingLang.length) return null;
-
-  // Prefer exact locale (vi-VN / en-US) when available
-  const exact = matchingLang.filter(
-    (v) => v.lang.toLowerCase().replace('_', '-') === targetExact
-  );
-  const pool = exact.length ? exact : matchingLang;
+  const target = lang === 'vi' ? 'vi' : 'en';
+  const matches = voices.filter((v) => v.lang.toLowerCase().includes(target));
+  if (!matches.length) return null;
 
   if (preferred === 'Kore') {
-    const female = pool.find((v) => FEMALE_HINTS.test(v.name));
+    const female = matches.find((v) => FEMALE_HINTS.test(v.name));
     if (female) return female;
   } else {
-    const male = pool.find(
+    const male = matches.find(
       (v) => MALE_HINTS.test(v.name) && !FEMALE_HINTS.test(v.name)
     );
     if (male) return male;
   }
 
-  return pool[0];
+  return matches[0];
 }
 
 function buildGoogleTtsUrl(chunk: string, lang: Language): string {
   const tl = lang === 'vi' ? 'vi' : 'en';
   return `https://translate.google.com/translate_tts?ie=UTF-8&tl=${tl}&client=tw-ob&q=${encodeURIComponent(chunk)}`;
+}
+
+function hasSpeechSynthesisSupport(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  );
 }
 
 export function useAudioGuide(language: Language) {
@@ -117,10 +119,12 @@ export function useAudioGuide(language: Language) {
   const [progress, setProgress] = useState(0);
   const [rate, setRate] = useState(1);
   const [voice, setVoice] = useState<VoiceOption>('Kore');
+  // Kept for interface compatibility; misleading autoplay errors are never shown
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const engineRef = useRef<'webspeech' | 'google-tts' | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const engineRef = useRef<'local-mp3' | 'webspeech' | 'google-tts' | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const localAudioExistsCacheRef = useRef<Map<string, boolean>>(new Map());
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const activeIdRef = useRef<string | null>(null);
   const sessionTokenRef = useRef<number>(0);
@@ -131,9 +135,21 @@ export function useAudioGuide(language: Language) {
   const voiceRef = useRef<VoiceOption>(voice);
   const manualPauseRef = useRef<boolean>(false);
 
-  // Keep browser speech voices updated (Chrome loads them asynchronously)
+  const getAudioElement = useCallback((): HTMLAudioElement => {
+    if (!audioElRef.current) {
+      const el = new Audio();
+      // Required so Google Translate TTS accepts requests on Chrome, Safari, iOS & Android
+      el.setAttribute('referrerpolicy', 'no-referrer');
+      el.setAttribute('playsinline', '');
+      el.preload = 'auto';
+      audioElRef.current = el;
+    }
+    return audioElRef.current;
+  }, []);
+
+  // Preload & keep browser speech voices list synced across Chrome & Safari
   useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (!hasSpeechSynthesisSupport()) return;
 
     const loadVoices = () => {
       try {
@@ -152,8 +168,8 @@ export function useAudioGuide(language: Language) {
 
   useEffect(() => {
     rateRef.current = rate;
-    if (audioRef.current) {
-      audioRef.current.playbackRate = rate;
+    if (audioElRef.current) {
+      audioElRef.current.playbackRate = rate;
     }
   }, [rate]);
 
@@ -168,20 +184,24 @@ export function useAudioGuide(language: Language) {
     chunksRef.current = [];
     chunkIdxRef.current = 0;
 
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (hasSpeechSynthesisSupport()) {
       try {
         window.speechSynthesis.cancel();
       } catch {
-        // Ignore browser cancel errors
+        // Ignore cancel errors
       }
     }
 
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-      audioRef.current.removeAttribute('src');
-      audioRef.current.load();
-      audioRef.current = null;
+    if (audioElRef.current) {
+      const el = audioElRef.current;
+      el.onplay = null;
+      el.ontimeupdate = null;
+      el.onpause = null;
+      el.onended = null;
+      el.onerror = null;
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
     }
 
     activeIdRef.current = null;
@@ -191,7 +211,7 @@ export function useAudioGuide(language: Language) {
     setStatus('idle');
   }, []);
 
-  // Plays chunk-by-chunk using free Google Translate TTS MP3 stream (no API key required)
+  // Priority 3: Sequential free Google Translate TTS stream (<150 chars per chunk, no-referrer)
   const playGoogleTtsChunk = useCallback(
     (id: string, index: number, token: number) => {
       if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
@@ -210,16 +230,8 @@ export function useAudioGuide(language: Language) {
       chunkIdxRef.current = index;
       engineRef.current = 'google-tts';
 
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-        audioRef.current = null;
-      }
-
-      const el = new Audio();
-      // no-referrer ensures Google Translate TTS serves audio/mpeg cleanly in browsers
+      const el = getAudioElement();
       el.setAttribute('referrerpolicy', 'no-referrer');
-      el.preload = 'auto';
       el.playbackRate = rateRef.current;
       el.src = buildGoogleTtsUrl(chunks[index], language);
 
@@ -249,36 +261,30 @@ export function useAudioGuide(language: Language) {
 
       el.onended = () => {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        if (manualPauseRef.current) return;
         playGoogleTtsChunk(id, index + 1, token);
       };
 
       el.onerror = () => {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
-        setStatus('error');
-        setErrorMessage(
-          language === 'vi'
-            ? 'Không thể phát luồng âm thanh miễn phí lúc này. Vui lòng kiểm tra kết nối mạng và thử lại.'
-            : 'Unable to play the free audio stream right now. Please check your connection and try again.'
-        );
+        // Skip silently back to idle without misleading autoplay messages
+        stop();
       };
 
-      audioRef.current = el;
+      setStatus('playing');
+      setErrorMessage(null);
       el.play().catch(() => {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
-        setStatus('error');
-        setErrorMessage(
-          language === 'vi'
-            ? 'Trình duyệt đã chặn tự động phát. Vui lòng bấm lại nút Nghe.'
-            : 'Playback was blocked by the browser. Please tap Listen again.'
-        );
+        // Reset cleanly instead of showing a misleading autoplay-blocked message
+        stop();
       });
     },
-    [language, stop]
+    [getAudioElement, language, stop]
   );
 
-  // Plays chunk-by-chunk using browser Web Speech API with exact vi-VN / en-US voice
+  // Priority 2: Standard browser Web Speech API with cancel() before speak()
   const playWebSpeechChunk = useCallback(
-    (id: string, index: number, token: number, selectedVoice: SpeechSynthesisVoice, useVoice: VoiceOption) => {
+    (id: string, index: number, token: number, useVoice: VoiceOption) => {
       if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
 
       const chunks = chunksRef.current;
@@ -295,16 +301,27 @@ export function useAudioGuide(language: Language) {
       chunkIdxRef.current = index;
       engineRef.current = 'webspeech';
 
+      try {
+        const fresh = window.speechSynthesis.getVoices();
+        if (fresh.length) voicesRef.current = fresh;
+      } catch {
+        // Ignore voice lookup issues
+      }
+
+      const matchedVoice = selectBrowserVoice(voicesRef.current, language, useVoice);
       const utterance = new SpeechSynthesisUtterance(chunks[index]);
-      utterance.voice = selectedVoice;
       utterance.lang = language === 'vi' ? 'vi-VN' : 'en-US';
+      if (matchedVoice) {
+        utterance.voice = matchedVoice;
+      }
       utterance.rate = rateRef.current;
-      // Subtle pitch cue if the device only provides one voice per locale
-      const matchingCount = voicesRef.current.filter((v) =>
-        v.lang.toLowerCase().replace('_', '-').startsWith(language === 'vi' ? 'vi' : 'en')
+
+      const targetPrefix = language === 'vi' ? 'vi' : 'en';
+      const localeVoiceCount = voicesRef.current.filter((v) =>
+        v.lang.toLowerCase().includes(targetPrefix)
       ).length;
       utterance.pitch =
-        useVoice === 'Puck' && matchingCount <= 1 ? 0.88 : 1;
+        useVoice === 'Puck' && localeVoiceCount <= 1 ? 0.88 : 1;
 
       utterance.onstart = () => {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
@@ -317,29 +334,129 @@ export function useAudioGuide(language: Language) {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
         const base = (index / chunks.length) * 100;
         const share = 100 / chunks.length;
-        const chunkLen = Math.max(1, chunks[index].length);
-        const charFrac = Math.min(1, (event.charIndex || 0) / chunkLen);
-        setProgress(Math.min(99, base + charFrac * share));
+        const len = Math.max(1, chunks[index].length);
+        const frac = Math.min(1, (event.charIndex || 0) / len);
+        setProgress(Math.min(99, base + frac * share));
       };
 
       utterance.onend = () => {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
         if (manualPauseRef.current) return;
-        playWebSpeechChunk(id, index + 1, token, selectedVoice, useVoice);
+        playWebSpeechChunk(id, index + 1, token, useVoice);
       };
 
       utterance.onerror = (event) => {
         if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
         if (event.error === 'canceled' || event.error === 'interrupted') return;
-        // Seamless automatic fallback to free Google Translate TTS stream
-        setStatus('loading');
+        // Fallback to Priority 3 chunked Google Translate TTS on speechSynthesis errors
         playGoogleTtsChunk(id, index, token);
       };
 
-      window.speechSynthesis.speak(utterance);
+      try {
+        // Mandatory cancel() on very first chunk before speaking
+        if (index === 0) {
+          window.speechSynthesis.cancel();
+        }
+        setStatus('playing');
+        setErrorMessage(null);
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        // Fallback to Priority 3 if speak() throws
+        playGoogleTtsChunk(id, index, token);
+      }
     },
     [language, playGoogleTtsChunk, stop]
   );
+
+  // Priority 1: Local pre-recorded audio file (/audio/${id}-${lang}.mp3)
+  const playLocalMp3 = useCallback(
+    (id: string, url: string, token: number, useVoice: VoiceOption) => {
+      if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+
+      engineRef.current = 'local-mp3';
+      const el = getAudioElement();
+      el.setAttribute('referrerpolicy', 'no-referrer');
+      el.playbackRate = rateRef.current;
+      el.src = url;
+
+      el.onplay = () => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        setStatus('playing');
+        setErrorMessage(null);
+      };
+
+      el.ontimeupdate = () => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        if (el.duration && Number.isFinite(el.duration) && el.duration > 0) {
+          setProgress(Math.min(100, (el.currentTime / el.duration) * 100));
+        }
+      };
+
+      el.onpause = () => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        if (manualPauseRef.current && !el.ended) {
+          setStatus('paused');
+        }
+      };
+
+      el.onended = () => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        setProgress(100);
+        window.setTimeout(() => {
+          if (sessionTokenRef.current === token && activeIdRef.current === id) {
+            stop();
+          }
+        }, 250);
+      };
+
+      el.onerror = () => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        localAudioExistsCacheRef.current.set(url, false);
+        if (hasSpeechSynthesisSupport()) {
+          playWebSpeechChunk(id, 0, token, useVoice);
+        } else {
+          playGoogleTtsChunk(id, 0, token);
+        }
+      };
+
+      setStatus('playing');
+      setErrorMessage(null);
+      el.play().catch(() => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        localAudioExistsCacheRef.current.set(url, false);
+        if (hasSpeechSynthesisSupport()) {
+          playWebSpeechChunk(id, 0, token, useVoice);
+        } else {
+          playGoogleTtsChunk(id, 0, token);
+        }
+      });
+    },
+    [getAudioElement, playGoogleTtsChunk, playWebSpeechChunk, stop]
+  );
+
+  const checkLocalAudioExists = useCallback(async (url: string): Promise<boolean> => {
+    const cached = localAudioExistsCacheRef.current.get(url);
+    if (cached !== undefined) return cached;
+
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 1200);
+      const res = await fetch(url, {
+        method: 'HEAD',
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      // Guard against SPA fallback returning 200 text/html for missing files
+      const exists = res.ok && contentType.startsWith('audio/');
+      localAudioExistsCacheRef.current.set(url, exists);
+      return exists;
+    } catch {
+      localAudioExistsCacheRef.current.set(url, false);
+      return false;
+    }
+  }, []);
 
   const play = useCallback(
     (id: string, text: string, overrideVoice?: VoiceOption) => {
@@ -348,25 +465,30 @@ export function useAudioGuide(language: Language) {
 
       const useVoice = overrideVoice ?? voiceRef.current;
 
-      // Cancel any previous playback immediately
+      // Cancel any active speech or audio immediately
       sessionTokenRef.current += 1;
       const token = sessionTokenRef.current;
       manualPauseRef.current = false;
 
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if (hasSpeechSynthesisSupport()) {
         try {
           window.speechSynthesis.cancel();
         } catch {
-          // Ignore
+          // Ignore cancel errors
         }
       }
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-        audioRef.current = null;
+      if (audioElRef.current) {
+        const el = audioElRef.current;
+        el.onplay = null;
+        el.ontimeupdate = null;
+        el.onpause = null;
+        el.onended = null;
+        el.onerror = null;
+        el.pause();
+        el.removeAttribute('src');
       }
 
-      const chunks = splitIntoChunks(trimmed);
+      const chunks = splitTextIntoShortChunks(trimmed, MAX_CHUNK_LEN);
       if (!chunks.length) return;
 
       chunksRef.current = chunks;
@@ -377,35 +499,38 @@ export function useAudioGuide(language: Language) {
       setProgress(0);
       setErrorMessage(null);
 
-      // Refresh voice list right at click time (required on iOS Safari & Chrome)
-      const hasSpeechApi =
-        typeof window !== 'undefined' && 'speechSynthesis' in window;
-      if (hasSpeechApi) {
-        try {
-          const fresh = window.speechSynthesis.getVoices();
-          if (fresh.length) voicesRef.current = fresh;
-        } catch {
-          // Ignore
-        }
-      }
+      const localUrl = `/audio/${encodeURIComponent(id)}-${language}.mp3`;
+      const cachedExists = localAudioExistsCacheRef.current.get(localUrl);
 
-      const preferredVoice = hasSpeechApi
-        ? pickPreferredVoice(voicesRef.current, language, useVoice)
-        : null;
-
-      // Priority 1: Web Speech API when a real vi-VN / en-US voice is installed on the device
-      if (hasSpeechApi && preferredVoice) {
-        setStatus('playing');
-        playWebSpeechChunk(id, 0, token, preferredVoice, useVoice);
+      // Fast synchronous path once local file availability is already known
+      if (cachedExists === true) {
+        playLocalMp3(id, localUrl, token, useVoice);
         return;
       }
 
-      // Priority 2: Free Google Translate TTS stream (no API key needed)
-      // Crucial for Vietnamese on devices without a local vi-VN voice pack
-      setStatus('loading');
-      playGoogleTtsChunk(id, 0, token);
+      if (cachedExists === false) {
+        if (hasSpeechSynthesisSupport()) {
+          playWebSpeechChunk(id, 0, token, useVoice);
+        } else {
+          playGoogleTtsChunk(id, 0, token);
+        }
+        return;
+      }
+
+      // First check if a local recording exists at /audio/${id}-${lang}.mp3
+      setStatus('playing');
+      void checkLocalAudioExists(localUrl).then((exists) => {
+        if (sessionTokenRef.current !== token || activeIdRef.current !== id) return;
+        if (exists) {
+          playLocalMp3(id, localUrl, token, useVoice);
+        } else if (hasSpeechSynthesisSupport()) {
+          playWebSpeechChunk(id, 0, token, useVoice);
+        } else {
+          playGoogleTtsChunk(id, 0, token);
+        }
+      });
     },
-    [language, playGoogleTtsChunk, playWebSpeechChunk]
+    [checkLocalAudioExists, language, playGoogleTtsChunk, playLocalMp3, playWebSpeechChunk]
   );
 
   const togglePlay = useCallback(
@@ -418,12 +543,12 @@ export function useAudioGuide(language: Language) {
 
         if (status === 'playing') {
           manualPauseRef.current = true;
-          if (engineRef.current === 'google-tts' && audioRef.current) {
-            audioRef.current.pause();
+          if ((engineRef.current === 'local-mp3' || engineRef.current === 'google-tts') && audioElRef.current) {
+            audioElRef.current.pause();
             setStatus('paused');
             return;
           }
-          if (engineRef.current === 'webspeech' && 'speechSynthesis' in window) {
+          if (engineRef.current === 'webspeech' && hasSpeechSynthesisSupport()) {
             try {
               window.speechSynthesis.pause();
             } catch {
@@ -436,29 +561,34 @@ export function useAudioGuide(language: Language) {
 
         if (status === 'paused') {
           manualPauseRef.current = false;
-          if (engineRef.current === 'google-tts' && audioRef.current) {
-            audioRef.current.play().catch(() => {
+          if ((engineRef.current === 'local-mp3' || engineRef.current === 'google-tts') && audioElRef.current) {
+            audioElRef.current.play().catch(() => {
+              // Ignore cleanly; restart playback if element expired
               play(id, text);
             });
             setStatus('playing');
             return;
           }
-          if (engineRef.current === 'webspeech' && 'speechSynthesis' in window) {
+          if (engineRef.current === 'webspeech' && hasSpeechSynthesisSupport()) {
             try {
-              window.speechSynthesis.resume();
-              setStatus('playing');
-              return;
+              if (window.speechSynthesis.paused) {
+                window.speechSynthesis.resume();
+                setStatus('playing');
+                return;
+              }
             } catch {
-              play(id, text);
-              return;
+              // Fall through to restart current chunk
             }
+            const token = ++sessionTokenRef.current;
+            playWebSpeechChunk(id, chunkIdxRef.current, token, voiceRef.current);
+            return;
           }
         }
       }
 
       play(id, text);
     },
-    [activeId, play, status, stop]
+    [activeId, play, playWebSpeechChunk, status, stop]
   );
 
   const cycleRate = useCallback(() => {
@@ -466,30 +596,26 @@ export function useAudioGuide(language: Language) {
     const nextRate = RATES[(idx + 1) % RATES.length];
     setRate(nextRate);
 
-    // For Web Speech API, restart from the current chunk so the new rate applies immediately
     if (
       engineRef.current === 'webspeech' &&
       activeIdRef.current &&
       chunksRef.current.length &&
       status === 'playing' &&
-      'speechSynthesis' in window
+      hasSpeechSynthesisSupport()
     ) {
       const id = activeIdRef.current;
       const resumeIdx = chunkIdxRef.current;
-      const preferredVoice = pickPreferredVoice(voicesRef.current, language, voiceRef.current);
-      if (preferredVoice) {
-        rateRef.current = nextRate;
-        sessionTokenRef.current += 1;
-        const token = sessionTokenRef.current;
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // Ignore
-        }
-        playWebSpeechChunk(id, resumeIdx, token, preferredVoice, voiceRef.current);
+      rateRef.current = nextRate;
+      sessionTokenRef.current += 1;
+      const token = sessionTokenRef.current;
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
       }
+      playWebSpeechChunk(id, resumeIdx, token, voiceRef.current);
     }
-  }, [language, playWebSpeechChunk, rate, status]);
+  }, [playWebSpeechChunk, rate, status]);
 
   const changeVoice = useCallback(
     (nextVoice: VoiceOption) => {
@@ -511,17 +637,17 @@ export function useAudioGuide(language: Language) {
   useEffect(() => {
     return () => {
       sessionTokenRef.current += 1;
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if (hasSpeechSynthesisSupport()) {
         try {
           window.speechSynthesis.cancel();
         } catch {
           // Ignore
         }
       }
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-        audioRef.current = null;
+      if (audioElRef.current) {
+        audioElRef.current.pause();
+        audioElRef.current.removeAttribute('src');
+        audioElRef.current = null;
       }
     };
   }, []);

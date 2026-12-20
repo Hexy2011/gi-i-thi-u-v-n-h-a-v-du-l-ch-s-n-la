@@ -26,16 +26,16 @@ export function AudioControlButton({
 
   const label = isLoading
     ? language === 'vi'
-      ? 'Đang tải giọng...'
-      : 'Loading voice...'
+      ? 'Đang đọc...'
+      : 'Reading...'
     : isPlaying
       ? language === 'vi'
-        ? 'Tạm dừng'
-        : 'Pause'
+        ? 'Đang đọc...'
+        : 'Reading...'
       : isPaused
         ? language === 'vi'
-          ? 'Tiếp tục nghe'
-          : 'Resume'
+          ? 'Tạm dừng'
+          : 'Paused'
         : language === 'vi'
           ? 'Nghe tiếng Việt'
           : 'Listen in EN';
